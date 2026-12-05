@@ -4,3 +4,8 @@
 target/target/
 .env
 *.jar
+target/
+.env
+*.jar
+*.jar.original
+.idea/
