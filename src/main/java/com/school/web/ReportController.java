@@ -1,0 +1,155 @@
+package com.school.web;
+
+import com.school.model.Models.*;
+import com.school.model.Repos;
+import com.school.service.Calc;
+import org.springframework.web.bind.annotation.*;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.*;
+import java.util.function.Function;
+
+/**
+ * Money in, money out and profit for one session (April to March), with an optional month filter.
+ * Money in  = fee payments received (by the date paid).
+ * Money out = salaries paid (by the date paid) + extra expenses (by their date).
+ * Profit    = money in - money out.
+ */
+@RestController
+@RequestMapping("/api/school/reports")
+public class ReportController {
+    private final Tenant tenant;
+    private final Repos.FeeReceipts receipts;
+    private final Repos.SalarySlips slips;
+    private final Repos.Expenses expenses;
+    private final Repos.Students students;
+    private final Repos.StaffRepo staff;
+    private final Repos.Classes classes;
+
+    public ReportController(Tenant tenant, Repos.FeeReceipts receipts, Repos.SalarySlips slips, Repos.Expenses expenses,
+                            Repos.Students students, Repos.StaffRepo staff, Repos.Classes classes) {
+        this.tenant = tenant;
+        this.receipts = receipts;
+        this.slips = slips;
+        this.expenses = expenses;
+        this.students = students;
+        this.staff = staff;
+        this.classes = classes;
+    }
+
+    private static String ym(LocalDate d) { return d == null ? null : d.toString().substring(0, 7); }
+
+    /** The 12 months of a session, e.g. 2026-2027 -> 2026-04 ... 2027-03. */
+    private static List<String> monthsOf(String session) {
+        int y = Integer.parseInt(session.substring(0, 4));
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            int m = 4 + i;
+            out.add(m <= 12 ? String.format("%d-%02d", y, m) : String.format("%d-%02d", y + 1, m - 12));
+        }
+        return out;
+    }
+
+    private static BigDecimal add(Map<String, BigDecimal> map, String key, BigDecimal v) {
+        return map.merge(key, Calc.nz(v), BigDecimal::add);
+    }
+
+    private static List<Map<String, Object>> rows(Map<String, BigDecimal> m) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        m.entrySet().stream().sorted((a, b) -> b.getValue().compareTo(a.getValue())).forEach(e -> {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("key", e.getKey());
+            r.put("total", Calc.money(e.getValue()));
+            out.add(r);
+        });
+        return out;
+    }
+
+    @GetMapping
+    public Map<String, Object> report(@RequestParam(required = false) String session, @RequestParam(required = false) String month) {
+        Long sid = tenant.id();
+        String sel = session == null || session.isBlank() ? ExpenseController.sessionOf(LocalDate.now()) : session;
+        if (!sel.matches("^\\d{4}-\\d{4}$")) throw com.school.service.ApiException.bad("Session must look like 2026-2027");
+        String only = month == null || month.isBlank() ? null : month;
+        List<String> months = monthsOf(sel);
+
+        Map<String, BigDecimal> in = new LinkedHashMap<>(), sal = new LinkedHashMap<>(), exp = new LinkedHashMap<>();
+        Map<String, Integer> added = new LinkedHashMap<>(), left = new LinkedHashMap<>();
+        months.forEach(m -> { in.put(m, BigDecimal.ZERO); sal.put(m, BigDecimal.ZERO); exp.put(m, BigDecimal.ZERO); added.put(m, 0); left.put(m, 0); });
+
+        Map<Long, Student> studentById = new HashMap<>();
+        List<Student> allStudents = students.findBySchoolId(sid);
+        allStudents.forEach(s -> studentById.put(s.id, s));
+        Map<Long, String> className = new HashMap<>();
+        classes.findBySchoolId(sid).forEach(c -> className.put(c.id, c.name + " - " + c.section));
+        Map<Long, String> staffType = new HashMap<>();
+        staff.findBySchoolId(sid).forEach(s -> staffType.put(s.id, s.category));
+
+        Map<String, BigDecimal> byClass = new LinkedHashMap<>(), byMode = new LinkedHashMap<>(),
+                salaryByType = new LinkedHashMap<>(), expByCat = new LinkedHashMap<>();
+
+        for (FeeReceipt r : receipts.findBySchoolId(sid)) {
+            String m = ym(r.paidOn);
+            if (!in.containsKey(m)) continue;
+            add(in, m, r.paid);
+            if (only != null && !only.equals(m)) continue;
+            Student s = studentById.get(r.studentId);
+            add(byClass, s == null ? "Other" : className.getOrDefault(s.classId, "No class"), r.paid);
+            add(byMode, r.mode == null ? "Other" : r.mode, r.paid);
+        }
+        for (SalarySlip p : slips.findBySchoolId(sid)) {
+            String m = ym(p.paidOn);
+            if (!sal.containsKey(m)) continue;
+            BigDecimal got = Calc.paidOrNet(p.paidAmount, p.netPay);   // what was really paid
+            add(sal, m, got);
+            if (only == null || only.equals(m)) add(salaryByType, staffType.getOrDefault(p.staffId, "Staff"), got);
+        }
+        for (Expense e : expenses.findBySchoolId(sid)) {
+            if (!exp.containsKey(e.expenseMonth)) continue;
+            add(exp, e.expenseMonth, e.amount);
+            if (only == null || only.equals(e.expenseMonth)) add(expByCat, e.category, e.amount);
+        }
+        for (Student s : allStudents) {
+            String a = ym(s.admissionDate), l = ym(s.leftOn);
+            if (added.containsKey(a)) added.merge(a, 1, Integer::sum);
+            if (left.containsKey(l)) left.merge(l, 1, Integer::sum);
+        }
+
+        List<Map<String, Object>> monthRows = new ArrayList<>();
+        BigDecimal tin = BigDecimal.ZERO, tsal = BigDecimal.ZERO, texp = BigDecimal.ZERO;
+        int tAdd = 0, tLeft = 0;
+        for (String m : months) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("month", m);
+            r.put("income", Calc.money(in.get(m)));
+            r.put("salary", Calc.money(sal.get(m)));
+            r.put("expense", Calc.money(exp.get(m)));
+            r.put("profit", Calc.money(in.get(m).subtract(sal.get(m)).subtract(exp.get(m))));
+            r.put("added", added.get(m));
+            r.put("left", left.get(m));
+            monthRows.add(r);
+            if (only == null || only.equals(m)) {
+                tin = tin.add(in.get(m)); tsal = tsal.add(sal.get(m)); texp = texp.add(exp.get(m));
+                tAdd += added.get(m); tLeft += left.get(m);
+            }
+        }
+        int active = (int) allStudents.stream().filter(s -> s.active).count();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("session", sel);
+        out.put("month", only);
+        out.put("income", Calc.money(tin));
+        out.put("salary", Calc.money(tsal));
+        out.put("expense", Calc.money(texp));
+        out.put("profit", Calc.money(tin.subtract(tsal).subtract(texp)));
+        out.put("studentsAdded", tAdd);
+        out.put("studentsLeft", tLeft);
+        out.put("activeStudents", active);
+        out.put("months", monthRows);
+        out.put("incomeByClass", rows(byClass));
+        out.put("incomeByMode", rows(byMode));
+        out.put("salaryByType", rows(salaryByType));
+        out.put("expenseByCategory", rows(expByCat));
+        return out;
+    }
+}
