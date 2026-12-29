@@ -64,9 +64,6 @@ public final class Repos {
         List<StudentService> findByStudentIdOrderByStartDateAsc(Long studentId);
         List<StudentService> findBySchoolIdAndPointIdAndEndDateIsNull(Long schoolId, Long pointId);
     }
-    public interface Histories extends OwnedRepo<StudentHistory> {
-        List<StudentHistory> findByStudentId(Long studentId);
-    }
     public interface Families extends OwnedRepo<Family> {}
     public interface TransportPoints extends OwnedRepo<TransportPoint> {
         List<TransportPoint> findBySchoolIdOrderByNameAsc(Long schoolId);

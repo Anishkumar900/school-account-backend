@@ -12,48 +12,6 @@ import java.util.List;
 public final class Calc {
     private Calc() {}
 
-    /** Admit cards stay available until this many months after the last paper of the exam. */
-    public static final int ADMIT_MONTHS = 2;
-
-    /** Subject dates are stored as {"12":"2026-08-17",...}. Returns subject id -> date. */
-    public static java.util.Map<Long, LocalDate> subjectDates(String json) {
-        java.util.Map<Long, LocalDate> out = new java.util.LinkedHashMap<>();
-        if (json == null) return out;
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"(\\d+)\":\"(\\d{4}-\\d{2}-\\d{2})\"").matcher(json);
-        while (m.find()) out.put(Long.parseLong(m.group(1)), LocalDate.parse(m.group(2)));
-        return out;
-    }
-
-    public static String subjectDatesJson(java.util.Map<Long, LocalDate> dates) {
-        if (dates.isEmpty()) return null;
-        return dates.entrySet().stream().map(e -> "\"" + e.getKey() + "\":\"" + e.getValue() + "\"")
-                .collect(java.util.stream.Collectors.joining(",", "{", "}"));
-    }
-
-    /** The day the exam is complete: the latest of the exam date and the subject dates (null = no date at all). */
-    public static LocalDate examEnd(LocalDate examDate, String subjectDatesJson) {
-        LocalDate end = examDate;
-        for (LocalDate d : subjectDates(subjectDatesJson).values()) if (end == null || d.isAfter(end)) end = d;
-        return end;
-    }
-
-    public static boolean admitOpen(LocalDate examEnd, LocalDate today) {
-        return examEnd == null || !today.isAfter(examEnd.plusMonths(ADMIT_MONTHS));
-    }
-
-    /** Orders admission numbers like 12/2026: by the year after the slash, then by the number. */
-    public static int compareAdmissionNo(String a, String b) {
-        long[] x = admissionKey(a), y = admissionKey(b);
-        return x[0] != y[0] ? Long.compare(x[0], y[0]) : Long.compare(x[1], y[1]);
-    }
-
-    private static long[] admissionKey(String s) {
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{1,15})\\s*/\\s*(\\d{4})\\s*$").matcher(s);
-        if (m.find()) return new long[]{Long.parseLong(m.group(2)), Long.parseLong(m.group(1))};
-        m = java.util.regex.Pattern.compile("(\\d{1,15})\\D*$").matcher(s);
-        return new long[]{0, m.find() ? Long.parseLong(m.group(1)) : 0};
-    }
-
     public static BigDecimal nz(BigDecimal v) { return v == null ? BigDecimal.ZERO : v; }
     public static BigDecimal money(BigDecimal v) { return nz(v).setScale(2, RoundingMode.HALF_UP); }
 

@@ -108,13 +108,7 @@ public final class Models {
     }
 
     @Entity @Table(name = "students", uniqueConstraints = @UniqueConstraint(columnNames = {"schoolId", "admissionNo"}))
-    public static class Student extends Owned implements Cloneable {
-        /** A detached copy, used to show a student as they were in an older session without touching the saved row. */
-        public Student copy() {
-            try { return (Student) clone(); }
-            catch (CloneNotSupportedException e) { throw new IllegalStateException(e); }
-        }
-
+    public static class Student extends Owned {
         public Long classId;
         public String admissionNo;
         public String rollNo;
@@ -161,8 +155,6 @@ public final class Models {
         public String type;
         public String session;
         public LocalDate examDate;
-        /** Date of each subject's paper as JSON: {"12":"2026-08-17"} (subject id -> date). */
-        @Column(columnDefinition = "TEXT") public String subjectDates;
     }
 
     @Entity @Table(name = "marks", uniqueConstraints = @UniqueConstraint(columnNames = {"examId", "studentId", "subjectId"}))
@@ -278,26 +270,6 @@ public final class Models {
         @Column(precision = 12, scale = 2, nullable = false) public BigDecimal fee;
         public LocalDate startDate;
         public LocalDate endDate;
-    }
-
-    /** How a student was during a session, saved at promotion time. */
-    @Entity(name = "StudentHistory") @Table(name = "student_history")
-    public static class StudentHistory extends Owned {
-        public Long studentId;
-        public String session;
-        /** PROMOTED, DETAINED or PASSED_OUT */
-        public String result;
-        public Long classId;
-        public String rollNo;
-        public String studentSession;
-        public BigDecimal tuitionFee;
-        public BigDecimal transportFee;
-        public BigDecimal hostelFee;
-        public Long transportPointId;
-        public BigDecimal discountPercent;
-        public boolean freeStudent;
-        public LocalDate leftOn;
-        public String leaveReason;
     }
 
     /** Academic year of one school, e.g. 2027-2028 (April to March). */

@@ -16,8 +16,6 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school/sessions")
 public class SessionController {
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.school.service.YearService years;
     private final Tenant tenant;
     private final Repos.Sessions sessions;
     private final Repos.Students students;

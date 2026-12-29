@@ -15,8 +15,6 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/api/school/expenses")
 public class ExpenseController {
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.school.service.YearService years;
     private final Tenant tenant;
     private final Repos.Expenses repo;
 
@@ -54,7 +52,7 @@ public class ExpenseController {
     public List<Expense> list(@RequestParam(required = false) String session, @RequestParam(required = false) String month,
                               @RequestParam(required = false) String category) {
         return repo.findBySchoolIdOrderByExpenseDateDescIdDesc(tenant.id()).stream()
-                .filter(e -> session == null || session.isBlank() ? years.selected() == null || years.selected().equals(e.session) : session.equals(e.session))
+                .filter(e -> session == null || session.isBlank() || session.equals(e.session))
                 .filter(e -> month == null || month.isBlank() || month.equals(e.expenseMonth))
                 .filter(e -> category == null || category.isBlank() || category.equals(e.category))
                 .toList();

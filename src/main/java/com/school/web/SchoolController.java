@@ -16,10 +16,6 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school")
 public class SchoolController {
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.school.service.YearService years;
-    @org.springframework.beans.factory.annotation.Autowired
-    private Repos.Histories histories;
     private final Tenant tenant;
     private final Repos.Schools schools;
     private final Repos.Classes classes;
@@ -90,13 +86,12 @@ public class SchoolController {
     public Map<String, Object> dashboard() {
         Long sid = tenant.id();
         String month = LocalDate.now().toString().substring(0, 7);
-        String sel = years.selected();
         BigDecimal collected = receipts.findBySchoolId(sid).stream()
-                .filter(r -> sel == null ? r.paidOn.toString().startsWith(month) : sel.equals(com.school.service.YearService.of(r.paidOn))).map(r -> r.paid).reduce(BigDecimal.ZERO, BigDecimal::add);
+                .filter(r -> r.paidOn.toString().startsWith(month)).map(r -> r.paid).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal salary = slips.findBySchoolId(sid).stream()
-                .filter(r -> sel == null ? r.paidOn.toString().startsWith(month) : sel.equals(com.school.service.YearService.of(r.paidOn))).map(r -> Calc.paidOrNet(r.paidAmount, r.netPay)).reduce(BigDecimal.ZERO, BigDecimal::add);
+                .filter(r -> r.paidOn.toString().startsWith(month)).map(r -> Calc.paidOrNet(r.paidAmount, r.netPay)).reduce(BigDecimal.ZERO, BigDecimal::add);
         return Map.of("classes", classes.countBySchoolId(sid),
-                "students", years.list(students.findBySchoolIdAndActiveTrue(sid), null, true).size(),
+                "students", students.countBySchoolIdAndActiveTrue(sid),
                 "staff", staff.countBySchoolIdAndActiveTrue(sid),
                 "feesThisMonth", collected, "salaryThisMonth", salary);
     }
@@ -110,14 +105,13 @@ public class SchoolController {
     @GetMapping("/classes")
     public List<Map<String, Object>> classList() {
         Long sid = tenant.id();
-        var roll = years.list(students.findBySchoolIdAndActiveTrue(sid), null, true);
         return classes.findBySchoolId(sid).stream().map(c -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", c.id);
             m.put("name", c.name);
             m.put("section", c.section);
             m.put("monthlyFee", c.monthlyFee);
-            m.put("students", inClass(roll, c.id).size());
+            m.put("students", students.countBySchoolIdAndClassIdAndActiveTrue(sid, c.id));
             return m;
         }).toList();
     }
@@ -142,7 +136,6 @@ public class SchoolController {
     public Map<String, String> deleteClass(@PathVariable Long id) {
         SchoolClass c = schoolClass(id);
         boolean used = students.findBySchoolId(c.schoolId).stream().anyMatch(s -> id.equals(s.classId))
-                || histories.findBySchoolId(c.schoolId).stream().anyMatch(h -> id.equals(h.classId))
                 || !subjects.findBySchoolIdAndClassId(c.schoolId, id).isEmpty()
                 || !exams.findBySchoolIdAndClassId(c.schoolId, id).isEmpty();
         if (used) throw ApiException.conflict("This class has students, subjects or exams, so it cannot be deleted");
@@ -184,32 +177,15 @@ public class SchoolController {
         return m;
     }
 
-    private static List<Student> inClass(List<Student> list, Long classId) {
-        return classId == null ? list : list.stream().filter(s -> classId.equals(s.classId)).toList();
-    }
-
     @GetMapping("/students")
     public List<Student> studentList(@RequestParam(required = false) Long classId) {
-        return inClass(years.list(students.findBySchoolIdAndActiveTrue(tenant.id()), null, classId != null), classId);
-    }
-
-    /** The highest admission no already used in every session, shown while adding a student. Includes students who have left. */
-    @GetMapping("/students/last-admission-nos")
-    public List<Map<String, String>> lastAdmissionNos() {
-        Map<String, String> last = new TreeMap<>(Comparator.reverseOrder());
-        for (Student s : students.findBySchoolId(tenant.id())) {
-            if (s.admissionNo == null) continue;
-            String session = s.session != null && !s.session.isBlank() ? s.session
-                    : s.admissionDate != null ? ExpenseController.sessionOf(s.admissionDate) : null;
-            if (session == null) continue;
-            last.merge(session, s.admissionNo, (a, b) -> com.school.service.Calc.compareAdmissionNo(a, b) >= 0 ? a : b);
-        }
-        return last.entrySet().stream().map(e -> Map.of("session", e.getKey(), "admissionNo", e.getValue())).toList();
+        return classId == null ? students.findBySchoolIdAndActiveTrue(tenant.id())
+                : students.findBySchoolIdAndClassIdAndActiveTrue(tenant.id(), classId);
     }
 
     @GetMapping("/students/{id}")
     public Map<String, Object> studentOne(@PathVariable Long id) {
-        Student s = years.view(student(id), years.selected());
+        Student s = student(id);
         return withDetails(s, s.detailsEnc);
     }
 
@@ -242,7 +218,8 @@ public class SchoolController {
         Map<Long, SchoolClass> byId = new HashMap<>();
         for (SchoolClass c : classes.findBySchoolId(sid)) byId.put(c.id, c);
         var dateFmt = java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu");
-        List<Student> list = inClass(years.list(students.findBySchoolIdAndActiveTrue(sid), null, classId != null), classId);
+        List<Student> list = classId == null ? students.findBySchoolIdAndActiveTrue(sid)
+                : students.findBySchoolIdAndClassIdAndActiveTrue(sid, classId);
         List<Map<String, String>> rows = new ArrayList<>();
         for (Student st : list) {
             Map<String, String> d = readDetails(st.detailsEnc);
@@ -332,7 +309,6 @@ public class SchoolController {
         familyLinks.unlink(s);   // a sister or brother stays linked only while at least two children remain
         receipts.deleteAll(receipts.findByStudentIdOrderByIdDesc(id));
         billing.deleteAllOf(id);
-        histories.deleteAll(histories.findByStudentId(id));
         marks.deleteAll(marks.findByStudentId(id));
         students.delete(s);
         for (String url : new String[]{s.photoUrl, s.fatherPhotoUrl, s.motherPhotoUrl, s.idFrontUrl, s.idBackUrl}) images.delete(url);

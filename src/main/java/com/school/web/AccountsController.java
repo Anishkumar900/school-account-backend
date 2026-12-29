@@ -19,8 +19,6 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school/accounts")
 public class AccountsController {
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.school.service.YearService years;
     /** One line of the money book. direction is IN or OUT. group = class, staff type or expense type. */
     public record Txn(String date, String direction, String source, String group, String who, String detail,
                       String mode, BigDecimal amount) {}
@@ -78,7 +76,7 @@ public class AccountsController {
         Long sid = tenant.id();
 
         Map<Long, Student> studentById = new HashMap<>();
-        students.findBySchoolId(sid).forEach(s -> studentById.put(s.id, years.view(s, years.selected())));
+        students.findBySchoolId(sid).forEach(s -> studentById.put(s.id, s));
         Map<Long, String> className = new HashMap<>();
         classes.findBySchoolId(sid).forEach(c -> className.put(c.id, c.name + " - " + c.section));
         Map<Long, Staff> staffById = new HashMap<>();
@@ -136,7 +134,7 @@ public class AccountsController {
         List<Map<String, Object>> owing = new ArrayList<>();
         BigDecimal owed = BigDecimal.ZERO;
         MoneyController.Bulk bulk = money.bulk(sid);
-        for (Student s : years.list(students.findBySchoolIdAndActiveTrue(sid), null, false)) {
+        for (Student s : students.findBySchoolIdAndActiveTrue(sid)) {
             Map<String, Object> l = money.ledger(s, bulk);
             BigDecimal d = (BigDecimal) l.get("dues");
             if (d.signum() <= 0) continue;
