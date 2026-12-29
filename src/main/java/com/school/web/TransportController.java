@@ -21,6 +21,8 @@ import java.util.regex.Pattern;
 @RestController
 @RequestMapping("/api/school")
 public class TransportController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.school.service.YearService years;
     private final Tenant tenant;
     private final Repos.TransportPoints points;
     private final Repos.Students students;
@@ -41,7 +43,7 @@ public class TransportController {
     public List<Map<String, Object>> list() {
         Long sid = tenant.id();
         Map<Long, Long> count = new HashMap<>();
-        for (Student s : students.findBySchoolIdAndActiveTrue(sid))
+        for (Student s : years.list(students.findBySchoolIdAndActiveTrue(sid), null, false))
             if (s.transportPointId != null) count.merge(s.transportPointId, 1L, Long::sum);
         List<Map<String, Object>> out = new ArrayList<>();
         for (TransportPoint p : points.findBySchoolIdOrderByNameAsc(sid)) {

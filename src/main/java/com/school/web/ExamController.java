@@ -12,6 +12,8 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school")
 public class ExamController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.school.service.YearService years;
     private final Tenant tenant;
     private final Repos.Classes classes;
     private final Repos.Students students;
@@ -83,14 +85,25 @@ public class ExamController {
 
     @GetMapping("/classes/{cid}/exams")
     public List<Exam> examList(@PathVariable Long cid) {
-        return exams.findBySchoolIdAndClassId(tenant.id(), classId(cid));
+        String sel = years.selected();
+        return exams.findBySchoolIdAndClassId(tenant.id(), classId(cid)).stream()
+                .filter(x -> sel == null || sel.equals(x.session)).toList();
     }
 
     private Exam saveExam(Exam e, Dto.ExamIn in) {
         e.name = in.name();
         e.type = in.type();
         e.session = in.session();
-        e.examDate = in.examDate();
+        Map<Long, java.time.LocalDate> dates = new LinkedHashMap<>();
+        if (in.subjectDates() != null) {
+            for (Subject s : subjects.findBySchoolIdAndClassId(e.schoolId, e.classId)) {
+                java.time.LocalDate d = in.subjectDates().get(s.id);
+                if (d != null) dates.put(s.id, d);
+            }
+        }
+        e.subjectDates = Calc.subjectDatesJson(dates);
+        // with subject dates, the exam starts on the day of the first paper
+        e.examDate = dates.isEmpty() ? in.examDate() : Collections.min(dates.values());
         return exams.save(e);
     }
 
@@ -131,7 +144,7 @@ public class ExamController {
             Subject sub = subject(row.subjectId());
             Student st = students.findByIdAndSchoolId(row.studentId(), e.schoolId)
                     .orElseThrow(() -> ApiException.notFound("Student"));
-            if (!sub.classId.equals(e.classId) || !st.classId.equals(e.classId))
+            if (!sub.classId.equals(e.classId) || !asOf(st, e.session).classId.equals(e.classId))
                 throw ApiException.bad("Student or subject is not in this exam's class");
             Mark m = existing.get(row.studentId() + ":" + row.subjectId());
             if (!row.absent() && row.obtained() == null) {
@@ -153,6 +166,11 @@ public class ExamController {
             marks.save(m);
         }
         return Map.of("message", "Marks saved");
+    }
+
+    /** A student as they were when that exam's session was running. */
+    private Student asOf(Student s, String session) {
+        return years.closed(s.schoolId, session) ? years.view(s, session) : s;
     }
 
     // ---- results: totals, rank, topper, average ----
@@ -187,7 +205,9 @@ public class ExamController {
         List<Subject> subs = subjects.findBySchoolIdAndClassId(e.schoolId, e.classId);
         List<Mark> all = marks.findByExamId(id);
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (Student s : students.findBySchoolIdAndClassIdAndActiveTrue(e.schoolId, e.classId)) {
+        for (Student s : years.list(students.findBySchoolIdAndActiveTrue(e.schoolId),
+                years.closed(e.schoolId, e.session) ? e.session : null, true)) {
+            if (!e.classId.equals(s.classId)) continue;
             Result r = result(e, subs, all.stream().filter(m -> m.studentId.equals(s.id)).toList());
             if (r == null) continue;
             Map<String, Object> row = new LinkedHashMap<>();
@@ -224,6 +244,7 @@ public class ExamController {
         List<Subject> subs = subjects.findBySchoolId(s.schoolId);
         return exams.findBySchoolId(s.schoolId).stream()
                 .filter(e -> examId == null || e.id.equals(examId))
+                .filter(e -> examId != null || (years.selected() == null ? !years.closed(s.schoolId, e.session) : years.selected().equals(e.session)))
                 .filter(e -> type == null || type.isBlank() || e.type.equalsIgnoreCase(type))
                 .map(e -> result(e, subs, mine))
                 .filter(Objects::nonNull)

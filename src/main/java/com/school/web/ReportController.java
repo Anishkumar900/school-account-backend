@@ -18,6 +18,8 @@ import java.util.function.Function;
 @RestController
 @RequestMapping("/api/school/reports")
 public class ReportController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.school.service.YearService years;
     private final Tenant tenant;
     private final Repos.FeeReceipts receipts;
     private final Repos.SalarySlips slips;
@@ -75,10 +77,11 @@ public class ReportController {
                                              @RequestParam(required = false) Long classId) {
         Long sid = tenant.id();
         LocalDate a = parseDate(from, "From date"), b = parseDate(to, "To date");
+        String chosen = years.selected();
         if (a != null && b != null && a.isAfter(b)) throw com.school.service.ApiException.bad("From date must not be after To date");
 
         Map<Long, Student> studentById = new HashMap<>();
-        students.findBySchoolId(sid).forEach(s -> studentById.put(s.id, s));
+        students.findBySchoolId(sid).forEach(s -> studentById.put(s.id, years.view(s, years.selected())));
         Map<Long, String> className = new HashMap<>();
         classes.findBySchoolId(sid).forEach(c -> className.put(c.id, c.name + " - " + c.section));
 
@@ -90,7 +93,7 @@ public class ReportController {
             return c != 0 ? c : Long.compare(y.id == null ? 0 : y.id, x.id == null ? 0 : x.id);
         });
         for (FeeReceipt r : list) {
-            if (r.paidOn == null || (a != null && r.paidOn.isBefore(a)) || (b != null && r.paidOn.isAfter(b))) continue;
+            if (r.paidOn == null || (chosen != null && !chosen.equals(com.school.service.YearService.of(r.paidOn))) || (a != null && r.paidOn.isBefore(a)) || (b != null && r.paidOn.isAfter(b))) continue;
             Student s = studentById.get(r.studentId);
             if (classId != null && (s == null || !classId.equals(s.classId))) continue;
             Map<String, Object> m = new LinkedHashMap<>();
@@ -146,7 +149,7 @@ public class ReportController {
 
         Map<Long, Student> studentById = new HashMap<>();
         List<Student> allStudents = students.findBySchoolId(sid);
-        allStudents.forEach(s -> studentById.put(s.id, s));
+        allStudents.forEach(s -> studentById.put(s.id, years.view(s, sel)));
         Map<Long, String> className = new HashMap<>();
         classes.findBySchoolId(sid).forEach(c -> className.put(c.id, c.name + " - " + c.section));
         Map<Long, String> staffType = new HashMap<>();
@@ -200,7 +203,7 @@ public class ReportController {
                 tAdd += added.get(m); tLeft += left.get(m);
             }
         }
-        int active = (int) allStudents.stream().filter(s -> s.active).count();
+        int active = years.list(allStudents.stream().filter(s -> s.active).toList(), sel, true).size();
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("session", sel);

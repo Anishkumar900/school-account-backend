@@ -381,7 +381,7 @@ public class PdfService {
 
     // ---- admit cards ----
 
-    /** Everything one admit card shows. subjects rows are {subject, max marks}. */
+    /** Everything one admit card shows. subjects rows are {subject, max marks} or {subject, max marks, paper date}. */
     public record AdmitCard(String examName, String examType, String session, String examDate, String student, String admissionNo,
                             String rollNo, String className, String dob, String fatherName, String photoUrl,
                             List<List<String>> subjects) {}
@@ -389,6 +389,10 @@ public class PdfService {
     private static final DateTimeFormatter ADMIT_DATE = DateTimeFormatter.ofPattern("EEEE, dd MMM yyyy");
 
     public static String admitDate(LocalDate d) { return d == null ? null : d.format(ADMIT_DATE); }
+
+    private static final DateTimeFormatter PAPER_DATE = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy");
+
+    public static String paperDate(LocalDate d) { return d == null ? "-" : d.format(PAPER_DATE); }
 
     /** Downloads a picture quickly (short timeouts) so one slow photo cannot hold up a whole class. Only our image host is allowed. */
     private static Image fetchImage(String url) {
@@ -552,10 +556,12 @@ public class PdfService {
 
         // subjects, with a column for the invigilator to sign
         if (x.subjects() != null && !x.subjects().isEmpty()) {
-            PdfPTable subs = new PdfPTable(new float[]{0.5f, 3.2f, 1.2f, 2.2f});
+            boolean dated = x.subjects().get(0).size() > 2;
+            PdfPTable subs = new PdfPTable(dated ? new float[]{0.5f, 2.2f, 2.3f, 1.2f, 2.1f} : new float[]{0.5f, 3.2f, 1.2f, 2.2f});
             subs.setWidthPercentage(100);
             subs.setSpacingAfter(4f * k);
-            for (String h : new String[]{"No.", "Subject", "Max marks", "Invigilator's sign"}) {
+            for (String h : dated ? new String[]{"No.", "Subject", "Date", "Max marks", "Invigilator's sign"}
+                    : new String[]{"No.", "Subject", "Max marks", "Invigilator's sign"}) {
                 PdfPCell hc = new PdfPCell(new Phrase(h, bold));
                 hc.setBackgroundColor(HEAD);
                 hc.setBorderColor(LINE);
@@ -566,8 +572,9 @@ public class PdfService {
             }
             int n = 1;
             for (List<String> row : x.subjects()) {
-                String[] vals = {String.valueOf(n++), row.get(0), row.get(1), ""};
-                for (int c = 0; c < 4; c++) {
+                String[] vals = dated ? new String[]{String.valueOf(n++), row.get(0), row.get(2), row.get(1), ""}
+                        : new String[]{String.valueOf(n++), row.get(0), row.get(1), ""};
+                for (int c = 0; c < vals.length; c++) {
                     PdfPCell cell = new PdfPCell(new Phrase(vals[c], text));
                     cell.setBorderColor(LINE);
                     cell.setBorderWidth(0.4f);

@@ -67,7 +67,8 @@ public final class Dto {
                                 @NotNull @Size(min = 1, max = 1000, message = "A file can have 1 to 1000 students") List<Map<String, String>> rows) {}
     public record Leave(@NotNull LocalDate leftOn, @NotBlank String reason) {}
     public record SubjectIn(@NotBlank String name, @Min(1) @Max(1000) int maxMarks, @Min(0) int passMarks) {}
-    public record ExamIn(@NotBlank String name, @NotBlank String type, @NotBlank String session, LocalDate examDate) {}
+    public record ExamIn(@NotBlank String name, @NotBlank String type, @NotBlank String session, LocalDate examDate,
+                         java.util.Map<Long, LocalDate> subjectDates) {}
     public record MarkIn(@NotNull Long studentId, @NotNull Long subjectId, @DecimalMin("0") BigDecimal obtained,
                          boolean absent) {}
     public record Extra(@NotBlank String name, @NotNull @DecimalMin("0") BigDecimal amount) {}

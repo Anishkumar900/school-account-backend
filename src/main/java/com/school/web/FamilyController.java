@@ -19,6 +19,8 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school")
 public class FamilyController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.school.service.YearService years;
     private final Tenant tenant;
     private final Repos.Families families;
     private final Repos.Students students;
@@ -60,6 +62,7 @@ public class FamilyController {
 
     /** One child as shown inside a family: the ledger (with itemized dues) plus the class name. */
     private Map<String, Object> child(Student s, Map<Long, String> className, MoneyController.Bulk bulk) {
+        s = years.view(s, years.selected());
         Map<String, Object> m = bulk == null ? money.ledger(s) : money.ledger(s, bulk);
         m.put("className", className.getOrDefault(s.classId, "-"));
         m.put("rollNo", s.rollNo);

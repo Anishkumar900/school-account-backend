@@ -276,7 +276,7 @@ public class SuperController {
 
     /** Tables that hold one school's data. Children first. Every one has a school_id column. */
     private static final List<String> SCHOOL_TABLES = List.of("marks", "fee_receipts", "salary_slips", "exams", "subjects",
-            "students", "staff", "classes", "expenses", "academic_sessions", "subscription_payments");
+            "students", "staff", "classes", "expenses", "academic_sessions", "student_history", "subscription_payments");
 
     /**
      * Deletes the school and EVERYTHING of it from the database: admin login, students, staff, classes, exams, marks,

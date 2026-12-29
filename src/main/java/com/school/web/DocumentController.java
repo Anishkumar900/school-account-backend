@@ -18,6 +18,8 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school/documents")
 public class DocumentController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.school.service.YearService years;
     private final Tenant tenant;
     private final PdfService pdf;
     private final MailService mail;
@@ -70,11 +72,10 @@ public class DocumentController {
         if (ids.size() > 200) throw ApiException.bad("Print at most 200 receipts at a time");
         if (perPage < 1 || perPage > 4) throw ApiException.bad("Students per page must be 1 to 4");
         School school = tenant.school();
-        Map<Long, String> classNames = new HashMap<>();
         List<PdfService.Slip> slips = new ArrayList<>();
         for (Long id : new LinkedHashSet<>(ids)) {
             FeeReceipt r = receipts.findByIdAndSchoolId(id, school.id).orElseThrow(() -> ApiException.notFound("Receipt"));
-            Student s = student(r.studentId);
+            Student s = student(r.studentId, sessionOf(r));
             List<List<String>> rows = new ArrayList<>();
             if (r.fromMonth != null && r.tuitionAmount == null)
                 rows.add(row(r.fromMonth.equals(r.toMonth) ? "Monthly fee " + r.fromMonth : "Monthly fee " + r.fromMonth + " to " + r.toMonth, r.monthsAmount));
@@ -86,8 +87,8 @@ public class DocumentController {
             }
             money.extras(r).forEach(e -> rows.add(row("Other: " + e.name(), e.amount())));
             if (r.discount != null && r.discount.signum() != 0) rows.add(row("Less: discount", r.discount));
-            slips.add(new PdfService.Slip("R-" + school.id + "-" + r.id, String.valueOf(r.paidOn), r.mode, r.remark, r.paymentReason, s.name, s.admissionNo,
-                    classNames.computeIfAbsent(s.classId, c -> className(s)), s.rollNo == null ? null : String.valueOf(s.rollNo),
+            slips.add(new PdfService.Slip("R-" + school.id + "-" + r.id, String.valueOf(r.paidOn), r.mode, r.remark, "Session " + sessionOf(r) + (r.paymentReason == null ? "" : " | " + r.paymentReason), s.name, s.admissionNo,
+                    className(s), s.rollNo == null ? null : String.valueOf(s.rollNo),
                     rows, String.valueOf(r.paid), String.valueOf(r.duesAfter), PdfService.rupeesInWords(r.paid)));
         }
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF)
@@ -107,10 +108,13 @@ public class DocumentController {
                                              @RequestParam(required = false) List<Long> studentIds) {
         School school = tenant.school();
         Exam e = exams.findByIdAndSchoolId(examId, school.id).orElseThrow(() -> ApiException.notFound("Exam"));
-        List<Student> list = students.findBySchoolIdAndClassIdAndActiveTrue(school.id, e.classId).stream()
+        List<Student> list = years.list(students.findBySchoolIdAndActiveTrue(school.id),
+                        years.closed(school.id, e.session) ? e.session : null, true).stream()
+                .filter(s -> e.classId.equals(s.classId))
                 .filter(s -> studentIds == null || studentIds.isEmpty() || studentIds.contains(s.id))
                 .sorted(Comparator.comparing((Student s) -> rollKey(s.rollNo)).thenComparing(s -> s.name == null ? "" : s.name.toLowerCase()))
                 .toList();
+        requireAdmitOpen(e);
         if (list.isEmpty()) throw ApiException.bad("There are no students in this class yet");
         if (list.size() > 300) throw ApiException.bad("Print at most 300 admit cards at a time");
         List<Subject> subs = subjects.findBySchoolIdAndClassId(school.id, e.classId);
@@ -130,30 +134,54 @@ public class DocumentController {
 
     private PdfService.AdmitCard admitCard(Student s, Exam e, List<Subject> subs) {
         Map<?, ?> d = (Map<?, ?>) schoolController.studentOne(s.id).get("details");
-        List<List<String>> rows = subs.stream().sorted(Comparator.comparing(x -> x.name == null ? "" : x.name.toLowerCase()))
-                .map(x -> row(x.name, x.maxMarks)).toList();
+        Map<Long, java.time.LocalDate> dates = Calc.subjectDates(e.subjectDates);
+        // papers in date order; subjects without a date go last
+        List<List<String>> rows = subs.stream()
+                .sorted(Comparator.comparing((Subject x) -> dates.getOrDefault(x.id, java.time.LocalDate.MAX))
+                        .thenComparing(x -> x.name == null ? "" : x.name.toLowerCase()))
+                .map(x -> dates.isEmpty() ? row(x.name, x.maxMarks)
+                        : row(x.name, x.maxMarks, PdfService.paperDate(dates.get(x.id)))).toList();
+        java.time.LocalDate end = Calc.examEnd(e.examDate, e.subjectDates);
+        String when = PdfService.admitDate(e.examDate);
+        if (e.examDate != null && end.isAfter(e.examDate)) when = PdfService.paperDate(e.examDate) + " to " + PdfService.paperDate(end);
         Object father = d.get("fatherName");
-        return new PdfService.AdmitCard(e.name, e.type, e.session != null ? e.session : s.session, PdfService.admitDate(e.examDate),
+        return new PdfService.AdmitCard(e.name, e.type, e.session != null ? e.session : s.session, when,
                 s.name, s.admissionNo, s.rollNo, className(s), s.dob == null ? null : String.valueOf(s.dob),
                 father == null ? null : String.valueOf(father), s.photoUrl, rows);
     }
 
-    /** One student's admit card. Without an examId it is the next exam of the student's class that has not happened yet. */
+    private static java.time.LocalDate today() { return java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")); }
+
+    private void requireAdmitOpen(Exam e) {
+        if (!Calc.admitOpen(Calc.examEnd(e.examDate, e.subjectDates), today()))
+            throw ApiException.bad("Admit cards of this exam are closed: more than " + Calc.ADMIT_MONTHS + " months have passed since it ended");
+    }
+
+    /** One student's admit card. Without an examId it is the running or next exam of the class, else the last finished one (within 2 months). */
     private Doc admit(School school, Student s, Long examId) {
         Exam e;
         if (examId != null) {
             e = exams.findByIdAndSchoolId(examId, school.id).orElseThrow(() -> ApiException.notFound("Exam"));
+            if (years.closed(school.id, e.session)) s = years.view(s, e.session);
             if (!e.classId.equals(s.classId)) throw ApiException.bad("This exam belongs to a different class");
         } else {
-            java.time.LocalDate today = java.time.LocalDate.now();
-            e = exams.findBySchoolIdAndClassId(school.id, s.classId).stream()
-                    .filter(x -> x.examDate != null && !x.examDate.isBefore(today))
-                    .min(Comparator.comparing((Exam x) -> x.examDate)).orElseThrow(() ->
-                            ApiException.bad("No upcoming exam for this class. Create an exam with a date first (Exams page)"));
+            java.time.LocalDate today = today();
+            Long cls = s.classId;
+            List<Exam> open = exams.findBySchoolIdAndClassId(school.id, cls).stream()
+                    .filter(x -> years.selected() == null ? !years.closed(school.id, x.session) : years.selected().equals(x.session))
+                    .filter(x -> x.examDate != null && Calc.admitOpen(Calc.examEnd(x.examDate, x.subjectDates), today))
+                    .toList();
+            // the running or next exam; when there is none, the one that finished last
+            e = open.stream().filter(x -> !Calc.examEnd(x.examDate, x.subjectDates).isBefore(today))
+                    .min(Comparator.comparing((Exam x) -> x.examDate))
+                    .or(() -> open.stream().max(Comparator.comparing((Exam x) -> Calc.examEnd(x.examDate, x.subjectDates))))
+                    .orElseThrow(() -> ApiException.bad("No exam with an admit card for this class. Create an exam with a date first (Exams page)"));
         }
+        requireAdmitOpen(e);
         List<Subject> subs = subjects.findBySchoolIdAndClassId(school.id, e.classId);
-        return new Doc("Admit Card", "admit-card-" + s.id + ".pdf", s.email, s.name,
-                pdf.buildAdmitCards(school, List.of(admitCard(s, e, subs)), 1));
+        Student who = s;
+        return new Doc("Admit Card", "admit-card-" + who.id + ".pdf", who.email, who.name,
+                pdf.buildAdmitCards(school, List.of(admitCard(who, e, subs)), 1));
     }
 
     @GetMapping("/{kind}/{id}")
@@ -185,7 +213,8 @@ public class DocumentController {
     private Doc make(String kind, Long id, Long examId, String type) {
         School school = tenant.school();
         return switch (kind) {
-            case "marksheet" -> marksheet(school, student(id), examId, type);
+            case "marksheet" -> marksheet(school, examId == null ? student(id) : student(id, exams.findByIdAndSchoolId(examId, school.id)
+                    .map(x -> years.closed(school.id, x.session) ? x.session : years.selected()).orElse(years.selected())), examId, type);
             case "admit" -> admit(school, student(id), examId);
             case "admission" -> admission(school, student(id));
             case "tc" -> tc(school, student(id));
@@ -197,7 +226,18 @@ public class DocumentController {
     }
 
     private Student student(Long id) {
-        return students.findByIdAndSchoolId(id, tenant.id()).orElseThrow(() -> ApiException.notFound("Student"));
+        return student(id, years.selected());
+    }
+
+    /** The student as they were in that session. */
+    private Student student(Long id, String session) {
+        return years.view(students.findByIdAndSchoolId(id, tenant.id()).orElseThrow(() -> ApiException.notFound("Student")), session);
+    }
+
+    /** The session a receipt belongs to: its first month, else the day it was paid. */
+    private static String sessionOf(FeeReceipt r) {
+        return r.fromMonth != null ? com.school.service.YearService.of(java.time.YearMonth.parse(r.fromMonth))
+                : com.school.service.YearService.of(r.paidOn);
     }
 
     private String className(Student s) {
@@ -320,7 +360,7 @@ public class DocumentController {
                         + ", was a bonafide student of this school from " + s.admissionDate + " to " + s.leftOn
                         + ". The above particulars are correct as per the school records."));
         return new Doc("Transfer Certificate", "tc-" + s.id + ".pdf", s.email, s.name,
-                pdf.build(school, "Transfer Certificate", out, List.of("Class Teacher", "Office Seal", "Principal")));
+                pdf.build(school, "Transfer Certificate", "Academic Session " + (s.session == null ? com.school.service.YearService.current() : s.session), out, List.of("Class Teacher", "Office Seal", "Principal")));
     }
 
     private static String monthsLabel(FeeReceipt r) {
@@ -349,7 +389,7 @@ public class DocumentController {
 
     private Doc fee(School school, Long id) {
         FeeReceipt r = receipts.findByIdAndSchoolId(id, school.id).orElseThrow(() -> ApiException.notFound("Receipt"));
-        Student s = student(r.studentId);
+        Student s = student(r.studentId, sessionOf(r));
         List<List<String>> rows = new ArrayList<>();
         rows.add(row("Particular", "Amount (Rs)"));
         rows.addAll(chargeRows(r));
@@ -365,7 +405,7 @@ public class DocumentController {
                 Section.pairs(null, List.of(row("Balance dues after this receipt (Rs)", r.duesAfter),
                         row("Amount in words", PdfService.rupeesInWords(r.paid)))));
         return new Doc("Fee Receipt", "fee-receipt-" + r.id + ".pdf", s.email, s.name,
-                pdf.build(school, "Fee Receipt", out, List.of("Parent", "Cashier")));
+                pdf.build(school, "Fee Receipt", "Academic Session " + sessionOf(r), out, List.of("Parent", "Cashier")));
     }
 
     /** One receipt for a whole family payment: every child's itemized charges, what each paid, and the combined total. */
@@ -373,7 +413,7 @@ public class DocumentController {
         FeeReceipt anchor = receipts.findByIdAndSchoolId(anyReceiptId, school.id).orElseThrow(() -> ApiException.notFound("Receipt"));
         if (anchor.payGroup == null) throw ApiException.bad("This receipt was not part of a family payment");
         List<FeeReceipt> list = receipts.findBySchoolIdAndPayGroupOrderByIdAsc(school.id, anchor.payGroup);
-        Student first = student(list.get(0).studentId);
+        Student first = student(list.get(0).studentId, sessionOf(anchor));
         String familyName = first.familyId == null ? null : families.findByIdAndSchoolId(first.familyId, school.id).map(f -> f.name).orElse(null);
         List<Section> out = new ArrayList<>();
         List<List<String>> head = new ArrayList<>();
@@ -389,7 +429,7 @@ public class DocumentController {
         sum.add(row("Child", "Paid (Rs)"));
         Map<Long, java.math.BigDecimal> paidBy = new LinkedHashMap<>();
         for (FeeReceipt r : list) {
-            Student s = student(r.studentId);
+            Student s = student(r.studentId, sessionOf(r));
             List<List<String>> rows = new ArrayList<>();
             rows.add(row("Particular", "Amount (Rs)"));
             rows.addAll(chargeRows(r));
@@ -414,7 +454,7 @@ public class DocumentController {
         after.add(row("Amount in words", PdfService.rupeesInWords(total)));
         out.add(Section.pairs(null, after));
         return new Doc("Family Fee Receipt", "family-fee-receipt-" + list.get(0).id + ".pdf", first.email, familyName != null ? familyName : first.name,
-                pdf.build(school, "Family Fee Receipt", out, List.of("Parent", "Cashier")));
+                pdf.build(school, "Family Fee Receipt", "Academic Session " + sessionOf(anchor), out, List.of("Parent", "Cashier")));
     }
 
     private Doc salary(School school, Long id) {
@@ -444,7 +484,7 @@ public class DocumentController {
                 Section.totalled("Salary breakdown", rows),
                 Section.pairs(null, salaryTotals(p)));
         return new Doc("Salary Slip " + monthLabel(p.salaryMonth), "salary-" + s.id + "-" + p.salaryMonth + ".pdf", s.email, s.name,
-                pdf.build(school, "Salary Slip", "For the month of " + monthLabel(p.salaryMonth), out, List.of("Employee", "Accountant", "Principal")));
+                pdf.build(school, "Salary Slip", "For the month of " + monthLabel(p.salaryMonth) + " | Session " + com.school.service.YearService.of(java.time.YearMonth.parse(p.salaryMonth)), out, List.of("Employee", "Accountant", "Principal")));
     }
 
     /** "2026-11" -> "November 2026" */

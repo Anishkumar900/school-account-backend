@@ -16,6 +16,8 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school/email")
 public class SchoolMailController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.school.service.YearService years;
     /** One send never goes to more than this many people (Brevo free plan: 300 emails a day for the whole account). */
     static final int MAX_RECIPIENTS = 200;
     private final Tenant tenant;
@@ -46,7 +48,7 @@ public class SchoolMailController {
         List<Long> ids = in.ids() == null ? List.of() : in.ids();
         switch (in.type()) {
             case "STUDENTS", "CLASS", "ALL_STUDENTS" -> {
-                for (Student s : students.findBySchoolIdAndActiveTrue(sid)) {
+                for (Student s : years.list(students.findBySchoolIdAndActiveTrue(sid), null, true)) {
                     boolean pick = switch (in.type()) {
                         case "STUDENTS" -> ids.contains(s.id);
                         case "CLASS" -> s.classId != null && s.classId.equals(in.classId());

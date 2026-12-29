@@ -15,6 +15,8 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/school")
 public class MoneyController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.school.service.YearService years;
     private final Tenant tenant;
     private final Repos.Students students;
     private final Repos.FeeReceipts receipts;
@@ -40,6 +42,14 @@ public class MoneyController {
 
     private static BigDecimal rate(Student s) {
         return Calc.monthlyFee(s.tuitionFee, s.transportFee, s.hostelFee, s.discountPercent, s.freeStudent);
+    }
+
+    /** The fee settings that applied in that month: last year's months keep last year's fee after a promotion. */
+    private Student at(Student s, YearMonth m) { return years.view(s, com.school.service.YearService.of(m)); }
+
+    private BigDecimal charge(Student s, List<Calc.Period> periods, YearMonth m) {
+        Student t = at(s, m);
+        return Calc.studentMonthCharge(t.tuitionFee, t.discountPercent, t.freeStudent, periods, m, s.admissionDate, s.leftOn);
     }
 
     private static Set<YearMonth> covered(List<FeeReceipt> list) {
@@ -82,8 +92,17 @@ public class MoneyController {
     Map<String, Object> ledger(Student s, Bulk b) { return ledger(s, b.receiptsOf(s.id), b.periodsOf(s.id)); }
 
     private Map<String, Object> ledger(Student s, List<FeeReceipt> list, List<Calc.Period> periods) {
+        // an old session shows the account as it stood on 31 March of that session
+        if (years.past(s.schoolId)) {
+            var last = com.school.service.YearService.end(years.selected());
+            list = list.stream().filter(r -> r.paidOn == null || !r.paidOn.isAfter(last)).toList();
+        }
         Set<YearMonth> done = covered(list);
         YearMonth end = s.leftOn == null ? YearMonth.now() : YearMonth.from(s.leftOn);
+        if (years.past(s.schoolId)) {
+            YearMonth last = YearMonth.from(com.school.service.YearService.end(years.selected()));
+            if (end.isAfter(last)) end = last;
+        }
         BigDecimal rate = rate(s);
         List<String> pendingMonths = new ArrayList<>();
         List<Map<String, Object>> breakdown = new ArrayList<>();
@@ -93,7 +112,8 @@ public class MoneyController {
             if (done.contains(ym)) continue;
             int active = Calc.activeDays(ym, s.admissionDate, s.leftOn);
             // tuition for the enrolled days + transport / hostel for the days each period was on
-            BigDecimal[] parts = Calc.monthParts(s.tuitionFee, s.discountPercent, s.freeStudent, periods, ym, s.admissionDate, s.leftOn);
+            Student t = at(s, ym);
+            BigDecimal[] parts = Calc.monthParts(t.tuitionFee, t.discountPercent, t.freeStudent, periods, ym, s.admissionDate, s.leftOn);
             BigDecimal amount = Calc.money(parts[0].add(parts[1]).add(parts[2]));
             pendingMonths.add(ym.toString());
             pendingAmount = pendingAmount.add(amount);
@@ -140,9 +160,11 @@ public class MoneyController {
 
     @GetMapping("/students/{id}/fees")
     public Map<String, Object> studentFees(@PathVariable Long id) {
-        Student s = student(id);
+        Student s = years.view(student(id), years.selected());
         Map<String, Object> m = ledger(s);
-        m.put("receipts", receipts.findByStudentIdOrderByIdDesc(id));
+        String sel = years.selected();
+        m.put("receipts", receipts.findByStudentIdOrderByIdDesc(id).stream()
+                .filter(r -> sel == null || (r.paidOn != null && sel.equals(com.school.service.YearService.of(r.paidOn)))).toList());
         // what the screen needs to work out part-month charges itself, instantly, when transport / hostel changes
         m.put("tuitionNet", Calc.monthlyFee(s.tuitionFee, null, null, s.discountPercent, s.freeStudent));
         m.put("freeStudent", s.freeStudent);
@@ -161,7 +183,7 @@ public class MoneyController {
         List<Map<String, Object>> rows = new ArrayList<>();
         BigDecimal collected = BigDecimal.ZERO, pending = BigDecimal.ZERO;
         Bulk bulk = bulk(tenant.id());
-        for (Student s : students.findBySchoolIdAndActiveTrue(tenant.id())) {
+        for (Student s : years.list(students.findBySchoolIdAndActiveTrue(tenant.id()), null, false)) {
             Map<String, Object> m = ledger(s, bulk);
             BigDecimal dues = (BigDecimal) m.get("dues"), paid = (BigDecimal) m.get("totalPaid");
             m.put("rollNo", s.rollNo);
@@ -176,7 +198,7 @@ public class MoneyController {
     @GetMapping("/fees/pending")
     public List<Map<String, Object>> pending(@RequestParam(required = false) Long classId) {
         Bulk bulk = bulk(tenant.id());
-        return students.findBySchoolIdAndActiveTrue(tenant.id()).stream()
+        return years.list(students.findBySchoolIdAndActiveTrue(tenant.id()), null, false).stream()
                 .filter(s -> classId == null || classId.equals(s.classId))
                 .map(s -> ledger(s, bulk))
                 .filter(m -> ((BigDecimal) m.get("dues")).signum() > 0)
@@ -194,7 +216,7 @@ public class MoneyController {
         r.payGroup = payGroup;
         r.schoolId = s.schoolId;
         r.studentId = s.id;
-        r.monthlyRate = rate(s);
+        r.monthlyRate = rate(in.fromMonth() == null || in.fromMonth().isBlank() ? s : at(s, YearMonth.parse(in.fromMonth())));
         r.monthsAmount = BigDecimal.ZERO;
         boolean hasFrom = in.fromMonth() != null && !in.fromMonth().isBlank();
         boolean hasTo = in.toMonth() != null && !in.toMonth().isBlank();
@@ -213,7 +235,7 @@ public class MoneyController {
             r.toMonth = to.toString();
             // part months (admission or leaving month) are charged by days; the admin may override the total
             List<Calc.Period> periods = billing.calcPeriods(s.id);
-            BigDecimal auto = months.stream().map(m -> Calc.studentMonthCharge(s.tuitionFee, s.discountPercent, s.freeStudent, periods, m, s.admissionDate, s.leftOn))
+            BigDecimal auto = months.stream().map(m -> charge(s, periods, m))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             r.monthsAutoAmount = Calc.money(auto);
             r.monthsAmount = in.monthsAmount() != null ? Calc.money(in.monthsAmount()) : r.monthsAutoAmount;
@@ -244,7 +266,8 @@ public class MoneyController {
     private void setParts(FeeReceipt r, Student s, List<Calc.Period> periods) {
         BigDecimal[] auto = {BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO};
         for (YearMonth m : Calc.months(YearMonth.parse(r.fromMonth), YearMonth.parse(r.toMonth))) {
-            BigDecimal[] p = Calc.monthParts(s.tuitionFee, s.discountPercent, s.freeStudent, periods, m, s.admissionDate, s.leftOn);
+            Student t = at(s, m);
+            BigDecimal[] p = Calc.monthParts(t.tuitionFee, t.discountPercent, t.freeStudent, periods, m, s.admissionDate, s.leftOn);
             for (int i = 0; i < 3; i++) auto[i] = auto[i].add(p[i]);
         }
         BigDecimal[] split = Calc.splitAmount(r.monthsAmount, auto);
@@ -262,7 +285,7 @@ public class MoneyController {
         List<Calc.Period> periods = billing.calcPeriods(s.id);
         if (r.fromMonth != null)
             auto = Calc.months(YearMonth.parse(r.fromMonth), YearMonth.parse(r.toMonth)).stream()
-                    .map(m -> Calc.studentMonthCharge(s.tuitionFee, s.discountPercent, s.freeStudent, periods, m, s.admissionDate, s.leftOn))
+                    .map(m -> charge(s, periods, m))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         else if (in.monthsAmount() != null && in.monthsAmount().signum() > 0)
             throw ApiException.bad("This receipt has no months, so there is no months amount to change");
@@ -299,7 +322,9 @@ public class MoneyController {
 
     @GetMapping("/staff/{id}/salaries")
     public List<SalarySlip> salaryList(@PathVariable Long id) {
-        return slips.findByStaffIdOrderBySalaryMonthDesc(member(id).id);
+        String sel = years.selected();
+        return slips.findByStaffIdOrderBySalaryMonthDesc(member(id).id).stream()
+                .filter(x -> sel == null || sel.equals(com.school.service.YearService.of(YearMonth.parse(x.salaryMonth)))).toList();
     }
 
     /** Due brought into a month: everything not paid in the months before it. */
@@ -416,7 +441,11 @@ public class MoneyController {
      */
     @GetMapping("/dashboard/totals")
     public Map<String, Object> totals(@RequestParam(required = false) String month) {
-        YearMonth ym = month == null || month.isBlank() ? YearMonth.now() : parseMonth(month);
+        YearMonth asked = month == null || month.isBlank() ? YearMonth.now() : parseMonth(month);
+        String sel = years.selected();
+        // the month shown always lies inside the chosen session
+        YearMonth ym = sel == null || com.school.service.YearService.of(asked).equals(sel) ? asked
+                : YearMonth.from(years.past(tenant.id()) ? com.school.service.YearService.end(sel) : com.school.service.YearService.start(sel));
         Long sid = tenant.id();
         int days = ym.lengthOfMonth();
         BigDecimal feesExpected = BigDecimal.ZERO, transportExpected = BigDecimal.ZERO, duesTotal = BigDecimal.ZERO;
@@ -424,13 +453,13 @@ public class MoneyController {
         Bulk bulk = bulk(sid);
         List<FeeReceipt> allReceipts = new ArrayList<>();
         bulk.receipts().values().forEach(allReceipts::addAll);
-        for (Student s : students.findBySchoolIdAndActiveTrue(sid)) {
+        for (Student s : years.list(students.findBySchoolIdAndActiveTrue(sid), null, false)) {
             int active = Calc.activeDays(ym, s.admissionDate, s.leftOn);
             Map<String, Object> led = ledger(s, bulk);
             BigDecimal dues = (BigDecimal) led.get("dues");
             if (active == 0 && dues.signum() <= 0) continue;          // not admitted yet in this month
             List<Calc.Period> periods = bulk.periodsOf(s.id);
-            BigDecimal fee = Calc.studentMonthCharge(s.tuitionFee, s.discountPercent, s.freeStudent, periods, ym, s.admissionDate, s.leftOn);
+            BigDecimal fee = charge(s, periods, ym);
             BigDecimal transport = Calc.servicesCharge(periods, ServiceBilling.TRANSPORT, ym, s.admissionDate, s.leftOn, s.freeStudent);
             feesExpected = feesExpected.add(fee);
             transportExpected = transportExpected.add(transport);
